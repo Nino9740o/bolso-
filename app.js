@@ -18,7 +18,7 @@ const CATS = {
   empresa: { out: ['Anúncios', 'Ferramentas', 'Impostos', 'Fornecedores', 'Pró-labore', 'Equipe', 'Transporte', 'Alimentação', 'Contas', 'Reserva', 'Outros'], in: ['Clientes', 'Vendas', 'Outros'] }
 };
 const KEY = 'bolso-v1';
-const blank = () => ({ v: 1, prof: 'pessoal', tx: [], bills: [], cards: [], goals: [], bud: { pessoal: {}, empresa: {} }, cardPaid: {}, set: { remind: false, hour: 20, voiceReply: true, lastNotif: '' } });
+const blank = () => ({ v: 1, me: null, prof: 'pessoal', tx: [], bills: [], cards: [], goals: [], bud: { pessoal: {}, empresa: {} }, cardPaid: {}, set: { remind: false, hour: 20, voiceReply: true, lastNotif: '' } });
 let S;
 try { S = JSON.parse(localStorage.getItem(KEY)) || blank(); } catch (e) { S = blank(); }
 S = Object.assign(blank(), S); S.set = Object.assign(blank().set, S.set); S.bud = Object.assign({ pessoal: {}, empresa: {} }, S.bud);
@@ -54,11 +54,12 @@ function totals(m = view) {
   return { tx, inn, out, bal: inn - out, by };
 }
 function billsDue(m = view) {
-  return mine(S.bills).map(b => { const day = Math.min(b.day, daysIn(m)); return { ...b, date: `${m}-${pad(day)}`, paidTx: (b.paid || {})[m] }; });
+  return mine(S.bills).map(b => { const day = Math.min(b.day, daysIn(m)); const date = `${m}-${pad(day)}`; return { ...b, date, paidTx: (b.paid || {})[m], novo: !!(b.since && date < b.since) }; });
 }
 function alerts() {
   const out = [], t = todayStr(), m = ym(t);
-  billsDue(m).filter(b => !b.paidTx).forEach(b => {
+  billsDue(m).filter(b => !b.paidTx && !b.novo && b.t === 'in').forEach(b => { if (b.date <= t) out.push({ k: 'green', h: `Dia de receber: ${b.n}`, s: brl(b.v) + ' · toque quando o dinheiro cair', a: `pay:${b.id}` }); });
+  billsDue(m).filter(b => !b.paidTx && !b.novo && b.t !== 'in').forEach(b => {
     const diff = Math.round((new Date(b.date) - new Date(t)) / 864e5);
     if (diff < 0) out.push({ k: 'red', h: `${b.n} venceu dia ${fmtD(b.date)}`, s: brl(b.v) + ' · toque para marcar como paga', a: `pay:${b.id}` });
     else if (diff <= 3) out.push({ k: '', h: `${b.n} vence ${diff === 0 ? 'hoje' : diff === 1 ? 'amanhã' : 'em ' + diff + ' dias'}`, s: brl(b.v) + ' · toque para marcar como paga', a: `pay:${b.id}` });
@@ -76,6 +77,8 @@ function alerts() {
 
 /* ---------- topo ---------- */
 function renderTop() {
+  $('hello').textContent = S.me && S.me.nome ? `Olá, ${S.me.nome}` : '';
+  $('prof').hidden = !!(S.me && !S.me.empresa) && P() === 'pessoal';
   $('prof').innerHTML = ['pessoal', 'empresa'].map(p => `<button data-p="${p}" class="${p === P() ? 'on' : ''}">${p === 'pessoal' ? 'Pessoal' : 'Empresa'}</button>`).join('');
   const ml = monthName(view); $('mlabel').textContent = ml[0].toUpperCase() + ml.slice(1);
   const { inn, out, bal, by } = totals();
@@ -86,10 +89,10 @@ function renderTop() {
   $('flow').innerHTML = `<i style="width:${Math.min(out, inn) / tot * 100}%;background:#e6f5c8"></i>` + (out > inn ? `<i style="width:${(out - inn) / tot * 100}%;background:#ff6f59"></i>` : '');
   let note = '';
   if (view === ym(todayStr())) {
-    const pend = billsDue().filter(b => !b.paidTx).reduce((a, b) => a + b.v, 0);
+    const pend = billsDue().filter(b => !b.paidTx && !b.novo && b.t !== 'in').reduce((a, b) => a + b.v, 0);
     const left = daysIn(view) - new Date().getDate() + 1, free = bal - pend;
     if (inn > 0) note = free > 0 ? `Dá pra gastar ${brl(free / left)} por dia até o fim do mês${pend ? ', já descontando ' + brl(pend) + ' de contas a pagar' : ''}.` : `Atenção: faltam ${brl(-free)} para fechar o mês${pend ? ' contando as contas a pagar' : ''}.`;
-    else note = 'Comece lançando o que entrou este mês. Toque no microfone e fale, por exemplo: "recebi 2500 de salário".';
+    else note = S.me && S.me.renda ? `Quando sua renda cair, toque no microfone e fale: "recebi ${Math.round(S.me.renda)} de salário".` : 'Comece lançando o que entrou este mês. Toque no microfone e fale, por exemplo: "recebi 2500 de salário".';
   } else note = inn || out ? `Você gastou ${Math.round(out / (inn || out) * 100)}% do que entrou.` : 'Sem lançamentos neste mês.';
   $('note').textContent = note;
 }
@@ -101,10 +104,24 @@ V.home = () => {
   const list = [...new Set([...Object.keys(by), ...Object.keys(bud)])].sort((a, b) => (by[b] || 0) - (by[a] || 0));
   const recent = [...tx].sort((a, b) => b.dt.localeCompare(a.dt) || b.id.localeCompare(a.id)).slice(0, 5);
   return `<div class="install" id="inst"><p>Instale o Bolso na tela inicial para abrir como app.</p><button class="btn sm" data-act="install">Instalar</button></div>
+  ${planCard()}
   ${al.length ? `<div class="sec"><h2>Atenção</h2>${al.map(a => `<div class="alert ${a.k}" ${a.a ? `data-act="${esc(a.a)}" role="button" tabindex="0"` : ''}><div class="d">${esc(a.h)}<small>${esc(a.s)}</small></div></div>`).join('')}</div>` : ''}
   <div class="sec"><h2>Gastos por categoria</h2>${list.length ? `<div class="cats">${list.map(c => catRow(c, by[c] || 0, bud[c], out)).join('')}</div>` : '<p class="empty">Seus gastos aparecem aqui, separados por categoria.</p>'}</div>
   <div class="sec"><h2>Últimos lançamentos <button class="link" data-go="tx">Ver tudo</button></h2>${txList(recent, 'Nenhum lançamento neste mês. Toque em + ou no microfone.')}</div>`;
 };
+function planCard() {
+  if (!S.me || P() !== 'pessoal' || !(S.me.renda > 0)) return '';
+  const fixos = mine(S.bills).filter(b => b.t !== 'in').reduce((s, b) => s + b.v, 0);
+  const guardar = S.me.guardar || 0, livre = S.me.renda - fixos - guardar;
+  const gastoVar = monthTx().filter(t => t.t === 'out' && !t.bill && t.c !== 'Reserva').reduce((s, t) => s + t.v, 0);
+  const p = livre > 0 ? gastoVar / livre * 100 : 100;
+  return `<div class="plan"><h2>Seu plano do mês</h2>
+  <div class="pr"><span>Renda ${S.me.rendaTipo === 'variavel' ? 'média' : 'prevista'}</span><span>${brl(S.me.renda)}</span></div>
+  <div class="pr"><span>Contas fixas</span><span>− ${brl(fixos)}</span></div>
+  ${guardar ? `<div class="pr"><span>Guardar${S.me.objetivo ? ' (' + esc(S.me.objetivo) + ')' : ''}</span><span>− ${brl(guardar)}</span></div>` : ''}
+  <div class="pr tot"><span>Livre para o dia a dia</span><span class="${livre < 0 ? 'redt' : ''}">${brl(livre)}</span></div>
+  ${livre > 0 ? `<div class="meter"><i class="${p > 100 ? 'over' : p > 80 ? 'warn' : ''}" style="width:${Math.min(p, 100)}%"></i></div><p class="hint">Você já usou ${brl(gastoVar)} do livre (${Math.round(p)}%).</p>` : '<p class="hint">Suas contas fixas e o que quer guardar passam da sua renda. Toque em ⚙️ › Refazer para ajustar o plano.</p>'}</div>`;
+}
 function catRow(c, v, b, out) {
   const p = b ? v / b * 100 : (out ? v / out * 100 : 0); const cls = b ? (p > 100 ? 'over' : p > 80 ? 'warn' : '') : '';
   return `<div class="cat"><div class="r"><span>${esc(c)}</span><span class="${cls === 'over' ? 'redt' : ''}">${brl(v)}${b ? ' de ' + brl(b) : ''}</span></div>
@@ -125,16 +142,19 @@ V.tx = () => {
   ${txList(f, q ? 'Nada encontrado.' : 'Sem lançamentos neste mês.')}</div>`;
 };
 V.bills = () => {
-  const bl = billsDue().sort((a, b) => a.date.localeCompare(b.date));
-  const pend = bl.filter(b => !b.paidTx).reduce((a, b) => a + b.v, 0);
+  const all = billsDue().sort((a, b) => a.date.localeCompare(b.date));
+  const bl = all.filter(b => b.t !== 'in'), inc = all.filter(b => b.t === 'in');
+  const pend = bl.filter(b => !b.paidTx && !b.novo).reduce((a, b) => a + b.v, 0);
   return `<div class="sec"><h2>Cartões <button class="link" data-act="newcard">+ Cartão</button></h2>
   ${mine(S.cards).map(c => { const inv = invoiceTotal(c, view), paid = S.cardPaid[c.id + '|' + view], open = cardOpen(c);
     return `<div class="cc"><div class="t"><b>${esc(c.n)}</b><small>fecha dia ${c.close} · vence dia ${c.due}</small></div>
     <small>Fatura de ${esc(monthName(view, { month: 'long' }))}${paid ? ' · paga' : ''}</small><div class="amt">${brl(inv)}</div>
     ${c.lim ? `<small>Usado ${brl(open)} de ${brl(c.lim)}</small><div class="meter"><i style="width:${Math.min(open / c.lim * 100, 100)}%"></i></div>` : ''}
     <div class="row">${inv > 0 ? `<button data-act="inv:${c.id}|${view}">${paid ? 'Desmarcar pagamento' : 'Marcar fatura paga'}</button>` : ''}<button data-act="cardtx:${c.id}">Ver compras</button><button data-act="delcard:${c.id}">Excluir</button></div></div>`; }).join('') || '<p class="empty">Cadastre seu cartão para acompanhar a fatura e as compras parceladas.</p>'}</div>
+  ${inc.length ? `<div class="sec"><h2>Receitas fixas</h2><ul class="list">${inc.map(b => `<li><span class="ic in">${pad(Number(b.date.slice(8)))}</span><div class="d">${esc(b.n)}<small>todo dia ${b.day}</small></div><span class="v in">${brl(b.v)}</span>
+  <button class="btn sm ${b.paidTx ? 'alt' : ''}" data-act="pay:${b.id}">${b.paidTx ? 'Recebi ✓' : 'Recebi'}</button><button class="x" data-act="delbill:${b.id}" aria-label="Excluir receita">×</button></li>`).join('')}</ul></div>` : ''}
   <div class="sec"><h2>Contas fixas <button class="link" data-act="newbill">+ Conta</button></h2>
-  ${bl.length ? `<p class="hint" style="margin:0 0 6px">${pend ? 'Falta pagar ' + brl(pend) + ' este mês.' : 'Todas pagas este mês.'}</p><ul class="list">${bl.map(b => `<li><span class="ic out">${pad(Number(b.date.slice(8)))}</span><div class="d">${esc(b.n)}<small>${esc(b.c)} · todo dia ${b.day}</small></div><span class="v">${brl(b.v)}</span>
+  ${bl.length ? `<p class="hint" style="margin:0 0 6px">${pend ? 'Falta pagar ' + brl(pend) + ' este mês.' : 'Todas pagas este mês.'}</p><ul class="list">${bl.map(b => `<li><span class="ic out">${pad(Number(b.date.slice(8)))}</span><div class="d">${esc(b.n)}<small>${esc(b.c)} · todo dia ${b.day}${b.novo && !b.paidTx ? ' · já passou este mês' : ''}</small></div><span class="v">${brl(b.v)}</span>
   <button class="btn sm ${b.paidTx ? 'alt' : ''}" data-act="pay:${b.id}">${b.paidTx ? 'Paga ✓' : 'Pagar'}</button><button class="x" data-act="delbill:${b.id}" aria-label="Excluir conta">×</button></li>`).join('')}</ul>` : '<p class="empty">Cadastre aluguel, luz, internet, mensalidades… O Bolso avisa antes de vencer.</p>'}</div>`;
 };
 V.goals = () => `<div class="sec"><h2>Metas e cofrinhos <button class="link" data-act="newgoal">+ Meta</button></h2>
@@ -255,13 +275,13 @@ const ACT = {
     <label>Categoria<select name="c">${opts(cats('out'), 'Contas')}</select></label>
     <div class="acts"><button type="button" class="btn alt" data-close>Cancelar</button><button class="btn">Salvar</button></div></div></form>`, fd => {
       const v = num(fd.get('v')), day = Math.max(1, Math.min(31, Number(fd.get('day')))); if (!(v > 0)) { toast('Valor inválido'); return false; }
-      S.bills.push({ id: uid(), p: P(), n: fd.get('n').trim(), v, day, c: fd.get('c'), paid: {} }); save(); render(); toast('Conta cadastrada');
+      S.bills.push({ id: uid(), p: P(), n: fd.get('n').trim(), v, day, c: fd.get('c'), paid: {}, since: todayStr() }); save(); render(); toast('Conta cadastrada');
     });
   },
   pay(id) {
     const b = S.bills.find(x => x.id === id); if (!b) return; const m = tab === 'home' ? ym(todayStr()) : view; b.paid = b.paid || {};
     if (b.paid[m]) { S.tx = S.tx.filter(t => t.id !== b.paid[m]); delete b.paid[m]; toast('Pagamento desfeito'); }
-    else { const t = { id: uid(), p: b.p, t: 'out', v: b.v, d: b.n, c: b.c, dt: m === ym(todayStr()) ? todayStr() : `${m}-${pad(Math.min(b.day, daysIn(m)))}`, bill: b.id }; S.tx.push(t); b.paid[m] = t.id; toast(`${b.n} paga — lançada no extrato`); }
+    else { const t = { id: uid(), p: b.p, t: b.t === 'in' ? 'in' : 'out', v: b.v, d: b.n, c: b.c, dt: m === ym(todayStr()) ? todayStr() : `${m}-${pad(Math.min(b.day, daysIn(m)))}`, bill: b.id }; S.tx.push(t); b.paid[m] = t.id; toast(b.t === 'in' ? `${b.n} recebido — lançado no extrato` : `${b.n} paga — lançada no extrato`); }
     save(); render();
   },
   delbill(id) { S.bills = S.bills.filter(b => b.id !== id); save(); render(); toast('Conta removida (lançamentos mantidos)'); },
@@ -316,6 +336,7 @@ $('next').onclick = () => { view = addMonths(view, 1); render(); };
 function openSettings() {
   const perm = 'Notification' in window ? Notification.permission : 'unsupported';
   sheet(`<h3>Ajustes</h3>
+  <div class="sw"><p>Meu perfil e plano<small>${S.me ? 'Renda, contas, cartões e objetivo que você informou.' : 'Personalize o Bolso com seus dados.'}</small></p><button class="btn sm" id="reonb">${S.me ? 'Refazer' : 'Começar'}</button></div>
   <div class="sw"><p>Lembretes e avisos<small>${perm === 'denied' ? 'Notificações bloqueadas no navegador — libere nas configurações do site.' : perm === 'unsupported' ? 'Este navegador não suporta notificações.' : 'Contas vencendo, fatura e lembrete diário de lançar gastos.'}</small></p><button class="tg ${S.set.remind ? 'on' : ''}" id="tgr" aria-label="Lembretes"></button></div>
   <div class="sw"><p>Horário do lembrete diário<small>Quando o Bolso te lembra de anotar os gastos do dia.</small></p><select id="hr" style="width:110px">${[...Array(24)].map((_, h) => `<option value="${h}" ${h === S.set.hour ? 'selected' : ''}>${pad(h)}:00</option>`).join('')}</select></div>
   <div class="sw"><p>Resposta falada<small>O Bolso responde em voz quando você pergunta o saldo.</small></p><button class="tg ${S.set.voiceReply ? 'on' : ''}" id="tgv" aria-label="Resposta falada"></button></div>
@@ -323,13 +344,14 @@ function openSettings() {
   <div class="sw"><p>Backup<small>Seus dados ficam só neste aparelho. Faça backup de vez em quando.</small></p><div style="display:flex;flex-direction:column;gap:6px;flex:none"><button class="btn sm alt" id="exp">Salvar</button><button class="btn sm alt" id="imp">Restaurar</button></div></div>
   <div class="sw"><p>Apagar tudo<small>Remove todos os lançamentos, contas, cartões e metas.</small></p><button class="btn sm red" id="wipe">Apagar</button></div>
   <p class="hint">Comandos de voz: "gastei 45 no mercado", "paguei 120 de luz", "recebi 3000 de salário", "comprei tênis de 300 no cartão em 3 vezes", "qual meu saldo?", "quanto gastei com alimentação?"</p>
-  <p class="hint">Bolso · versão 1.0</p>
+  <p class="hint">Bolso · versão 1.1</p>
   <div class="acts"><button class="btn alt" data-close>Fechar</button></div>`);
   $('tgr').onclick = async () => {
     if (!S.set.remind) { if (!('Notification' in window)) return toast('Sem suporte a notificações aqui'); const p = await Notification.requestPermission(); if (p !== 'granted') return toast('Permissão negada'); S.set.remind = true; await registerPeriodic(); }
     else S.set.remind = false;
     save(); $('tgr').classList.toggle('on', S.set.remind); toast(S.set.remind ? 'Lembretes ativados' : 'Lembretes desativados');
   };
+  $('reonb').onclick = () => { closeSheet(); openOnb(); };
   $('hr').onchange = e => { S.set.hour = Number(e.target.value); save(); };
   $('tgv').onclick = () => { S.set.voiceReply = !S.set.voiceReply; save(); $('tgv').classList.toggle('on', S.set.voiceReply); };
   $('tn').onclick = async () => { if (window.Notification?.permission !== 'granted' && (await Notification.requestPermission()) !== 'granted') return toast('Permita as notificações'); notify('Bolso', 'As notificações estão funcionando.'); };
@@ -407,7 +429,7 @@ function answer(s) {
     const c = KW.find(([re, c]) => re.test(s) && cats('out').includes(c))?.[1] || cats('out').find(c => s.includes(c.toLowerCase()));
     const msg = c ? `Você gastou ${brl(tt.by[c] || 0)} com ${c} este mês.` : `Você gastou ${brl(tt.out)} este mês.`; toast(msg); speak(msg); return true;
   }
-  if (/(contas|o que) (a |pra |para )?(pagar|vence)|vencendo/.test(s)) { const pend = billsDue(m).filter(b => !b.paidTx); const msg = pend.length ? `Falta pagar ${pend.length} conta${pend.length > 1 ? 's' : ''}: ${pend.map(b => b.n + ' dia ' + b.day).join(', ')}. Total ${brl(pend.reduce((a, b) => a + b.v, 0))}.` : 'Todas as contas deste mês estão pagas.'; toast(msg); speak(msg); return true; }
+  if (/(contas|o que) (a |pra |para )?(pagar|vence)|vencendo/.test(s)) { const pend = billsDue(m).filter(b => !b.paidTx && !b.novo && b.t !== 'in'); const msg = pend.length ? `Falta pagar ${pend.length} conta${pend.length > 1 ? 's' : ''}: ${pend.map(b => b.n + ' dia ' + b.day).join(', ')}. Total ${brl(pend.reduce((a, b) => a + b.v, 0))}.` : 'Todas as contas deste mês estão pagas.'; toast(msg); speak(msg); return true; }
   if (/fatura/.test(s)) { const cs = mine(S.cards); const msg = cs.length ? cs.map(c => `Fatura ${c.n}: ${brl(invoiceTotal(c, m))}`).join('. ') : 'Você ainda não cadastrou cartão.'; toast(msg); speak(msg); return true; }
   if (/(abrir|mostrar|ver) (o )?(extrato|relat[óo]rio|metas|contas)/.test(s)) { setTab(/extrato/.test(s) ? 'tx' : /relat/.test(s) ? 'rep' : /metas/.test(s) ? 'goals' : 'bills'); return true; }
   if (/empresa/.test(s) && /(mudar|trocar|ir|abrir)/.test(s)) { S.prof = 'empresa'; save(); render(); toast('Perfil Empresa'); return true; }
@@ -442,5 +464,5 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').then
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { checkOnOpen(); render(); } });
 const params = new URLSearchParams(location.search);
 render();
-if (params.get('acao') === 'novo') openAdd();
+if (S.me && params.get('acao') === 'novo') openAdd();
 if (params.get('acao') === 'voz') setTimeout(() => $('micbtn').click(), 400);
