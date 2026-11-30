@@ -167,5 +167,166 @@ function finishOnb() {
   save(); closeOnb(); setTab('home'); toast(`Tudo pronto, ${W.nome}! Seu plano está no Início.`);
 }
 
+
+/* ---------- personalização por voz ---------- */
+const ASK = {
+  nome: 'Oi! Vamos montar o seu Bolso. Como você quer ser chamado?',
+  renda: () => `${W.nome ? W.nome + ', como' : 'Como'} você ganha dinheiro? Diga se é salário fixo ou renda variável, quanto ganha por mês e o dia que cai.`,
+  empresa: 'Você tem empresa ou MEI? Responda sim ou não.',
+  contas: 'Quais contas você paga todo mês? Fale o nome, o valor e o dia. Por exemplo: aluguel 900 dia 5, luz 150, internet 100 dia 15. Quando terminar, diga continuar.',
+  cartao: 'Você usa cartão de crédito? Se usar, diga o banco, o dia que fecha, o dia que vence e o limite.',
+  divida: 'Tem alguma dívida ou empréstimo? Se tiver, diga quanto paga por mês e quanto deve no total.',
+  objetivo: 'Qual o seu objetivo agora? Reserva de emergência, quitar dívidas, viagem, comprar algo ou investir? E quanto consegue guardar por mês?',
+  plano: () => { const livre = (num(W.renda) || 0) - fixedSum() - (num(W.guardar) || 0); return livre >= 0 ? `Pronto! Sobram ${brl(livre)} por mês para o dia a dia. Diga começar para salvar o seu plano.` : `Atenção: suas contas passam da renda em ${brl(-livre)}. Diga voltar para ajustar, ou começar para salvar assim mesmo.`; }
+};
+const EX = {
+  nome: '"Meu nome é Angelo"', renda: '"Salário fixo de 3.500, cai dia 5" ou "Sou autônomo, ganho uns 4 mil"', empresa: '"Sim, tenho MEI" ou "Não"',
+  contas: '"Aluguel 900 dia 5, luz 150 dia 10, internet 100" — depois "continuar"', cartao: '"Nubank, fecha dia 3, vence dia 10, limite 2 mil" ou "Não uso"',
+  divida: '"Pago 250 por mês, devo uns 3 mil" ou "Não tenho"', objetivo: '"Reserva de emergência, consigo guardar 300 por mês"', plano: '"Começar" ou "Voltar"'
+};
+const BKW = { aluguel: /aluguel/, cond: /condom[ií]nio/, luz: /\bluz\b|energia/, agua: /[áa]gua/, net: /internet|wi-?fi|\bnet\b/, cel: /celular|telefone|plano do cel/, gas: /\bg[áa]s\b/,
+  carro: /presta[çc][ãa]o|financiamento|parcela do (carro|moto)|\bcarro\b|\bmoto\b/, seguro: /seguro/, saude: /plano de sa[úu]de|conv[êe]nio/, acad: /academia/, escola: /escola|faculdade|curso|mensalidade/, stream: /netflix|spotify|streaming|globoplay|disney|amazon prime|youtube/ };
+const BANKS = ['nubank', 'inter', 'itaú', 'itau', 'bradesco', 'santander', 'caixa', 'c6', 'banco do brasil', 'mercado pago', 'picpay', 'next', 'neon', 'will', 'original', 'pan', 'sicoob', 'sicredi', 'pagbank', 'ourocard', 'riachuelo', 'renner', 'magalu', 'havan', 'porto'];
+const YES = /\b(sim|tenho|tem|uso|possuo|claro|isso|tenho sim|uso sim)\b/, NO = /\b(n[ãa]o|nenhum|nenhuma|nada|n[ãa]o tenho|n[ãa]o uso)\b/;
+const GO = /\b(continuar|continua|pr[óo]ximo|pr[óo]xima|seguir|avan[çc]ar|pode ir|pronto|s[óo] isso|t[áa] certo|isso mesmo|confirmo|come[çc]ar|salvar|ok|beleza)\b/;
+function prep(s) {
+  s = ' ' + s.toLowerCase().replace(/r\$\s*/g, '').replace(/quinto dia [úu]til/g, 'dia 5').replace(/primeiro dia/g, 'dia 1') + ' ';
+  Object.entries(NUMW).forEach(([w, n]) => { if (w === 'um' || w === 'uma') s = s.replace(new RegExp(`dia ${w}(?=\\s)`, 'g'), `dia ${n}`); else s = s.replace(new RegExp(`(^|\\s)${w}(?=\\s)`, 'g'), `$1${n}`); });
+  s = s.replace(/(\d+)\s+e\s+(\d+)(?=\s)/g, (m, a, b) => Number(a) >= 100 && Number(b) < Number(a) ? String(Number(a) + Number(b)) : m);
+  s = s.replace(/(\d+(?:,\d+)?)\s*mil(?:\s*e\s*(\d{1,3}))?/g, (m, a, b) => String(Math.round(parseFloat(a.replace(',', '.')) * 1000) + (b ? Number(b) : 0)));
+  s = s.replace(/(^|\s)mil(?:\s*e\s*(\d{1,3}))?(?=\s)/g, (m, p, b) => p + String(1000 + (b ? Number(b) : 0)));
+  return s;
+}
+function nums(s) { // números com posição; marca os que são "dia X" ou parcelas
+  const out = []; const re = /(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:,\d{1,2})?)/g; let m;
+  while ((m = re.exec(s))) { const before = s.slice(Math.max(0, m.index - 12), m.index);
+    out.push({ v: parseFloat(m[1].replace(/\./g, '').replace(',', '.')), i: m.index, day: /dia\s*$|dias?\s+$/.test(before), x: /^\s*(x|vezes|meses|parcelas)/.test(s.slice(m.index + m[1].length)) }); }
+  return out;
+}
+const money = s => nums(s).filter(n => !n.day && !n.x);
+const dayOf = (s, re = /dia\s*(\d{1,2})/) => { const m = s.match(re); return m ? Math.max(1, Math.min(31, Number(m[1]))) : null; };
+function segments(s, finders) { // divide a fala em pedaços, um por item encontrado
+  const hits = []; finders.forEach(([k, re]) => { const g = new RegExp(re.source, 'g'); let m; while ((m = g.exec(s))) hits.push({ k, i: m.index }); });
+  hits.sort((a, b) => a.i - b.i); const seen = new Set();
+  return hits.filter(h => !seen.has(h.k) && seen.add(h.k)).map((h, j, arr) => ({ k: h.k, t: s.slice(h.i, arr[j + 1] ? arr[j + 1].i : s.length) }));
+}
+const VP = {
+  nome(s, raw) {
+    let n = raw.replace(/^(oi|ol[áa])[,!]?\s*/i, '').replace(/^(meu nome [ée]|eu sou o|eu sou a|eu sou|sou o|sou a|me chama de|pode me chamar de|me chamo|aqui [ée] o|aqui [ée] a)\s+/i, '').replace(/[.!?]/g, '').trim();
+    n = n.split(/\s+/).slice(0, 2).map(w => w[0].toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+    if (!n) return; W.nome = n.slice(0, 30); return `Prazer, ${W.nome}!`;
+  },
+  renda(s) {
+    if (/os dois|ambos|fixo e (um )?extra|e tamb[ée]m/.test(s)) W.rendaTipo = 'ambos';
+    else if (/vari[áa]vel|aut[ôo]nomo|depende|comiss[ãa]o|freela|clientes?|vendas?|por conta|uber|bico/.test(s)) W.rendaTipo = 'variavel';
+    else if (/fixo|sal[áa]rio|carteira|clt|registrad|aposentad|pens[ãa]o|bolsa/.test(s)) W.rendaTipo = 'fixo';
+    const v = money(s).sort((a, b) => b.v - a.v)[0]; if (v) W.renda = v.v;
+    const d = dayOf(s); if (d) W.diaRenda = d;
+    if (!W.rendaTipo && W.renda) W.rendaTipo = 'fixo';
+    if (!W.rendaTipo && !v) return;
+    return `${W.rendaTipo === 'variavel' ? 'Renda variável' : W.rendaTipo === 'ambos' ? 'Fixo mais extra' : 'Salário fixo'}${W.renda ? ' de ' + brl(W.renda) : ''}${W.rendaTipo !== 'variavel' && d ? ', cai dia ' + d : ''}.`;
+  },
+  empresa(s) { if (/\bmei\b|empresa|cnpj/.test(s) && !NO.test(s) || YES.test(s) && !NO.test(s)) W.empresa = true; else if (NO.test(s)) W.empresa = false; else return; return W.empresa ? 'Certo, vou separar o perfil Empresa.' : 'Certo, só finanças pessoais.'; },
+  contas(s) {
+    const segs = segments(s, Object.entries(BKW)); const got = [];
+    segs.forEach(({ k, t }) => { const b = W.bills[k] || (W.bills[k] = { on: true, v: '', day: BILLS.find(x => x[0] === k)[3] }); b.on = true;
+      const v = money(t)[0]; if (v) b.v = v.v; const d = dayOf(t); if (d) b.day = d; got.push(BILLS.find(x => x[0] === k)[1].split(' (')[0] + (b.v ? ' ' + brl(b.v) : ' (sem valor)')); });
+    if (!got.length) return /nenhuma|n[ãa]o (tenho|pago)/.test(s) ? 'Sem contas fixas.' : undefined;
+    return 'Anotei: ' + got.join(', ') + '.';
+  },
+  cartao(s) {
+    if (NO.test(s) && !/fecha|vence|limite/.test(s) && !BANKS.some(b => s.includes(b))) { W.temCartao = false; return 'Sem cartão.'; }
+    const segs = segments(s, BANKS.map(b => [b, new RegExp(b.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))]));
+    if (!segs.length && /fecha|vence|limite|cart[ãa]o|sim|uso|tenho/.test(s)) segs.push({ k: 'cartão', t: s });
+    if (!segs.length) return;
+    W.temCartao = true; const nc = W.cards.filter(c => c.n);
+    segs.forEach(({ k, t }) => { const name = k === 'itau' ? 'Itaú' : k.replace(/\b\w/g, c => c.toUpperCase());
+      let c = nc.find(x => x.n.toLowerCase() === name.toLowerCase()); if (!c) { c = { n: name, close: 3, due: 10, lim: '' }; nc.push(c); }
+      const cl = dayOf(t, /fecha(?:mento)?\s*(?:[ée]\s*)?(?:no\s*)?(?:dia\s*)?(\d{1,2})/); if (cl) c.close = cl;
+      const du = dayOf(t, /vence(?:imento)?\s*(?:[ée]\s*)?(?:no\s*)?(?:dia\s*)?(\d{1,2})/); if (du) c.due = du;
+      const lm = t.match(/limite\s*(?:[ée]\s*)?(?:de\s*)?([\d.,]+)/); if (lm) c.lim = parseFloat(lm[1].replace(/\./g, '').replace(',', '.')); });
+    W.cards = nc.length ? nc : [{ n: '', close: 3, due: 10, lim: '' }];
+    return 'Anotei: ' + nc.map(c => `${c.n}, fecha dia ${c.close}, vence dia ${c.due}${c.lim ? ', limite ' + brl(c.lim) : ''}`).join('; ') + '.';
+  },
+  divida(s) {
+    if (NO.test(s) && !money(s).length) { W.divida.tem = false; return 'Sem dívidas. Ótimo!'; }
+    const ms = money(s); if (!ms.length && !YES.test(s)) return; W.divida.tem = true;
+    const pm = s.match(/(?:parcela|pago|por m[êe]s|mensal)[^\d]{0,20}([\d.,]+)|([\d.,]+)\s*(?:reais\s*)?(?:por m[êe]s|mensal|de parcela)/);
+    const tm = s.match(/(?:devo|total|d[íi]vida de|ao todo|no total)[^\d]{0,20}([\d.,]+)|([\d.,]+)\s*(?:reais\s*)?(?:no total|ao todo)/);
+    const pv = pm && parseFloat((pm[1] || pm[2]).replace(/\./g, '').replace(',', '.')), tv = tm && parseFloat((tm[1] || tm[2]).replace(/\./g, '').replace(',', '.'));
+    if (pv) W.divida.parcela = pv; if (tv) W.divida.total = tv;
+    if (!pv && !tv && ms.length) { const sorted = [...ms].sort((a, b) => a.v - b.v); W.divida.parcela = sorted[0].v; if (sorted.length > 1) W.divida.total = sorted[sorted.length - 1].v; }
+    const d = dayOf(s); if (d) W.divida.dia = d;
+    return `Dívida: parcela ${W.divida.parcela ? brl(W.divida.parcela) : '(sem valor)'}${W.divida.total ? ', total ' + brl(W.divida.total) : ''}.`;
+  },
+  objetivo(s) {
+    const map = [[/reserva|emerg[êe]ncia|imprevisto/, 'Reserva de emergência'], [/quitar|pagar (as |minhas )?d[íi]vidas|sair das d[íi]vidas/, 'Quitar dívidas'], [/viag|viajar|f[ée]rias/, 'Viagem'], [/comprar|carro|moto|casa|celular|notebook/, 'Comprar algo'], [/investir|investimento|aplicar/, 'Investir'], [/s[óo] (quero )?controlar|organizar/, 'Só quero controlar']];
+    const g = map.find(([re]) => re.test(s)); if (g) W.objetivo = g[1];
+    const gm = s.match(/(?:guardar|guardo|poupar|separar|economizar)[^\d]{0,25}([\d.,]+)|([\d.,]+)\s*(?:reais\s*)?(?:por m[êe]s|todo m[êe]s|mensal)/);
+    const gv = gm && parseFloat((gm[1] || gm[2]).replace(/\./g, '').replace(',', '.')); if (gv) W.guardar = gv;
+    const am = s.match(/(?:juntar|chegar (?:a|em)|meta de|total de|custa|preciso de)[^\d]{0,20}([\d.,]+)/);
+    const av = am && parseFloat(am[1].replace(/\./g, '').replace(',', '.')); if (av) W.alvo = av;
+    if (!g && !gv && !av) return;
+    return `${W.objetivo || 'Objetivo'}${W.alvo ? ', meta ' + brl(W.alvo) : ''}${gv ? ', guardar ' + brl(gv) + ' por mês' : ''}.`;
+  },
+  plano() { }
+};
+let vrec = null, vmode = false;
+function sayOnb(text, then) {
+  if (!('speechSynthesis' in window)) { then && then(); return; }
+  try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text); u.lang = 'pt-BR'; u.rate = 1.05; let done = false; const fin = () => { if (!done) { done = true; then && then(); } };
+    u.onend = fin; u.onerror = fin; speechSynthesis.speak(u); setTimeout(fin, Math.min(20000, 1500 + text.length * 75)); } catch (e) { then && then(); }
+}
+function askStep(pre = '') { const a = ASK[STEPS[step]]; sayOnb((pre ? pre + ' ' : '') + (typeof a === 'function' ? a() : a), () => { if (vmode && !$('onb').hidden) listenOnb(); }); }
+function setHeard(t, cls = '') { const h = $('vheard'); if (h) { h.textContent = t; h.className = 'vheard ' + cls; } }
+function listenOnb() {
+  if (!SR) { toast('Seu navegador não reconhece voz. Use o Chrome.'); return; }
+  if (vrec) { vrec.stop(); return; }
+  try { speechSynthesis.cancel(); } catch (e) { }
+  vrec = new SR(); vrec.lang = 'pt-BR'; vrec.interimResults = false;
+  $('vmic')?.classList.add('rec'); if (!$('vheard')?.textContent) setHeard('Ouvindo… pode falar.');
+  vrec.onresult = e => handleOnbVoice(e.results[0][0].transcript);
+  vrec.onerror = e => setHeard(e.error === 'not-allowed' ? 'Permita o microfone e toque no botão para falar.' : e.error === 'no-speech' ? 'Não ouvi nada. Toque no microfone e fale.' : 'Toque no microfone e fale de novo.', 'err');
+  vrec.onend = () => { $('vmic')?.classList.remove('rec'); vrec = null; };
+  try { vrec.start(); } catch (e) { vrec = null; $('vmic')?.classList.remove('rec'); }
+}
+function handleOnbVoice(raw) {
+  readOnb(); const s = prep(raw), k = STEPS[step];
+  if (/\b(digitar|teclado|escrever)\b/.test(s)) { vmode = false; drawOnb(); toast('Modo digitar'); return; }
+  if (/^\s*(voltar|volta|anterior)\b/.test(s)) { if (step) { step--; drawOnb(); } return; }
+  const pureGo = /^\s*(e\s+)?(pode\s+)?(continuar|continua|pr[óo]xim[oa]|pronto|come[çc]ar|salvar|ok|beleza|seguir|avan[çc]ar|s[óo] isso|isso mesmo|t[áa] certo|confirmo|isso|certo)[\s.!]*$/.test(s);
+  const msg = pureGo ? undefined : VP[k](s, raw);
+  const go = GO.test(s) && (!msg || /^\s*(continuar|pr[óo]ximo|pronto|come[çc]ar|salvar|ok|s[óo] isso|pode)/.test(s) || k === 'plano');
+  if (go) { const err = validOnb(); if (err) { drawOnb(); setHeard(`Ouvi: "${raw}". ${err}.`, 'err'); sayOnb(err + '.', () => vmode && listenOnb()); return; }
+    if (k === 'plano') return finishOnb(); step++; drawOnb(); return; }
+  drawOnb();
+  if (!msg) { setHeard(`Ouvi: "${raw}", mas não entendi. Tente: ${EX[k]}`, 'err'); sayOnb('Não entendi. Pode repetir?', () => vmode && listenOnb()); return; }
+  if (k === 'empresa' || (k === 'cartao' && W.temCartao === false) || (k === 'divida' && W.divida.tem === false)) { lastMsg = msg; step++; drawOnb(true); setHeard(`Ouvi: "${raw}" — ${msg}`, 'ok'); return; }
+  setHeard(`Ouvi: "${raw}" — ${msg}`, 'ok');
+  const err = validOnb();
+  sayOnb(msg + (err ? ' ' + err + '.' : k === 'contas' ? ' Fale mais contas ou diga continuar.' : ' Se estiver certo, diga continuar.'), () => vmode && listenOnb());
+}
+/* liga os controles de voz em cada tela */
+const _drawOnb = drawOnb;
+drawOnb = function (quiet) {
+  try { vrec && vrec.abort(); } catch (e) { } vrec = null;
+  _drawOnb();
+  const k = STEPS[step], ob = $('onb').querySelector('.ob');
+  const box = document.createElement('div'); box.className = 'vbox';
+  box.innerHTML = step === 0 && !vmode && !W.modoEscolhido
+    ? `<p class="vq">Como prefere configurar?</p><div class="vmodes"><button class="opt" data-vm="1"><span><b>Falar</b><small>Eu pergunto em voz alta e você responde</small></span></button><button class="opt" data-vm="0"><span><b>Digitar</b><small>Preencher os campos com o teclado</small></span></button></div>`
+    : `<div class="vrow"><button class="vmic ${vmode ? 'big' : ''}" id="vmic" aria-label="Responder falando"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+      <div class="vtxt"><b>${vmode ? 'Responda falando' : 'Prefere falar?'}</b><small>Ex.: ${esc(EX[k])}</small></div>${vmode ? '<button class="link" data-vm="0">Digitar</button>' : ''}</div><div class="vheard" id="vheard"></div>`;
+  ob.prepend(box);
+  if (vmode) askStep(quiet === true ? lastMsg : '');
+};
+let lastMsg = '';
+$('onb').addEventListener('click', e => {
+  const vm = e.target.closest('[data-vm]'); if (vm) { e.stopPropagation(); W.modoEscolhido = true; vmode = vm.dataset.vm === '1'; try { speechSynthesis.cancel(); } catch (x) { } drawOnb(); if (!vmode) setTimeout(() => $('o-nome')?.focus(), 50); return; }
+  if (e.target.closest('#vmic')) { e.stopPropagation(); if (!vmode) { vmode = true; W.modoEscolhido = true; drawOnb(); } else listenOnb(); }
+}, true);
+const _closeOnb = closeOnb; closeOnb = function () { vmode = false; try { vrec && vrec.abort(); speechSynthesis.cancel(); } catch (e) { } _closeOnb(); };
+window.__bolso.onb = { prep, VP: (k, t) => { const r = VP[k](prep(t), t); return { r, W: JSON.parse(JSON.stringify(W)) }; }, reset: () => { openOnb(); } };
+
 /* abre a personalização na primeira vez */
 if (!S.me) openOnb();

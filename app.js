@@ -344,7 +344,7 @@ function openSettings() {
   <div class="sw"><p>Backup<small>Seus dados ficam só neste aparelho. Faça backup de vez em quando.</small></p><div style="display:flex;flex-direction:column;gap:6px;flex:none"><button class="btn sm alt" id="exp">Salvar</button><button class="btn sm alt" id="imp">Restaurar</button></div></div>
   <div class="sw"><p>Apagar tudo<small>Remove todos os lançamentos, contas, cartões e metas.</small></p><button class="btn sm red" id="wipe">Apagar</button></div>
   <p class="hint">Comandos de voz: "gastei 45 no mercado", "paguei 120 de luz", "recebi 3000 de salário", "comprei tênis de 300 no cartão em 3 vezes", "qual meu saldo?", "quanto gastei com alimentação?"</p>
-  <p class="hint">Bolso · versão 1.1</p>
+  <p class="hint">Bolso · versão 1.2</p>
   <div class="acts"><button class="btn alt" data-close>Fechar</button></div>`);
   $('tgr').onclick = async () => {
     if (!S.set.remind) { if (!('Notification' in window)) return toast('Sem suporte a notificações aqui'); const p = await Notification.requestPermission(); if (p !== 'granted') return toast('Permissão negada'); S.set.remind = true; await registerPeriodic(); }
