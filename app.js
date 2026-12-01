@@ -91,7 +91,7 @@ function renderTop() {
   if (view === ym(todayStr())) {
     const pend = billsDue().filter(b => !b.paidTx && !b.novo && b.t !== 'in').reduce((a, b) => a + b.v, 0);
     const left = daysIn(view) - new Date().getDate() + 1, free = bal - pend;
-    if (inn > 0) note = free > 0 ? `Dá pra gastar ${brl(free / left)} por dia até o fim do mês${pend ? ', já descontando ' + brl(pend) + ' de contas a pagar' : ''}.` : `Atenção: faltam ${brl(-free)} para fechar o mês${pend ? ' contando as contas a pagar' : ''}.`;
+    if (inn > 0) note = free > 0 ? dailyNote(free, left, pend) : `Atenção: faltam ${brl(-free)} para fechar o mês${pend ? ' contando as contas a pagar' : ''}.`;
     else note = S.me && S.me.renda ? `Quando sua renda cair, toque no microfone e fale: "recebi ${Math.round(S.me.renda)} de salário".` : 'Comece lançando o que entrou este mês. Toque no microfone e fale, por exemplo: "recebi 2500 de salário".';
   } else note = inn || out ? `Você gastou ${Math.round(out / (inn || out) * 100)}% do que entrou.` : 'Sem lançamentos neste mês.';
   $('note').textContent = note;
@@ -109,6 +109,23 @@ V.home = () => {
   <div class="sec"><h2>Gastos por categoria</h2>${list.length ? `<div class="cats">${list.map(c => catRow(c, by[c] || 0, bud[c], out)).join('')}</div>` : '<p class="empty">Seus gastos aparecem aqui, separados por categoria.</p>'}</div>
   <div class="sec"><h2>Últimos lançamentos <button class="link" data-go="tx">Ver tudo</button></h2>${txList(recent, 'Nenhum lançamento neste mês. Toque em + ou no microfone.')}</div>`;
 };
+function planLivre() { // dinheiro livre do mês pelo plano (renda - contas fixas - guardar)
+  if (!S.me || P() !== 'pessoal' || !(S.me.renda > 0)) return null;
+  const fixos = mine(S.bills).filter(b => b.t !== 'in').reduce((s, b) => s + b.v, 0);
+  return S.me.renda - fixos - (S.me.guardar || 0);
+}
+function dailyNote(free, left, pend) {
+  const liv = planLivre();
+  const planDay = liv > 0 ? liv / daysIn(view) : null; // ritmo do plano
+  const desc = pend ? `, já descontando ${brl(pend)} de contas a pagar` : '';
+  if (left <= 1) {
+    const nm = addMonths(view, 1);
+    return `Último dia do mês: sobraram ${brl(free)}${desc}. Guarde o que sobrou${liv > 0 ? ` — em ${monthName(nm, { month: 'long' })} seu limite é ${brl(liv / daysIn(nm))} por dia` : ''}.`;
+  }
+  let daily = free / left; const byPlan = planDay && planDay < daily;
+  if (byPlan) daily = planDay;
+  return `Dá pra gastar até ${brl(daily)} por dia nos próximos ${left} dias${byPlan ? ', seguindo seu plano' : ''}${desc}.`;
+}
 function planCard() {
   if (!S.me || P() !== 'pessoal' || !(S.me.renda > 0)) return '';
   const fixos = mine(S.bills).filter(b => b.t !== 'in').reduce((s, b) => s + b.v, 0);

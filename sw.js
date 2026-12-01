@@ -1,5 +1,5 @@
 /* Bolso service worker: funciona offline e mostra lembretes */
-const V = 'bolso-v1.2.0';
+const V = 'bolso-v1.2.1';
 const SHELL = ['./', 'index.html', 'app.js', 'onb.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/badge.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V && k !== 'bolso-data').map(k => caches.delete(k)))).then(() => self.clients.claim())); });
